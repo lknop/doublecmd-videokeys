@@ -13,7 +13,8 @@
 
 #define EXPORT __attribute__((visibility("default")))
 
-enum { KEY_SPACE = 49, KEY_ESC = 53, KEY_HOME = 115, KEY_LEFT = 123, KEY_RIGHT, KEY_DOWN, KEY_UP };
+enum { KEY_SPACE = 49, KEY_ESC = 53, KEY_HOME = 115, KEY_PAGE_UP, KEY_PAGE_DOWN = 121,
+       KEY_LEFT = 123, KEY_RIGHT, KEY_DOWN, KEY_UP };
 
 /* Kept until Double Commander quits, so that the next video is as loud as this one. */
 static float volume = 1;
@@ -234,6 +235,13 @@ static NSString *clock_text(double seconds)
                         : clock_text(_target)];
 }
 
+/* From from (a position in seconds) by a part of the whole length */
+- (void)seekFrom:(double)from by:(double)part
+{
+    if (self.duration > 0)
+        [self seekTo:from + part * self.duration];
+}
+
 - (void)step:(NSInteger)frames
 {
     [_player pause];
@@ -287,6 +295,8 @@ static NSString *clock_text(double seconds)
     case KEY_UP: [self changeVolume:0.05f]; return YES;
     case KEY_DOWN: [self changeVolume:-0.05f]; return YES;
     case KEY_HOME: [self seekTo:0]; return YES;
+    case KEY_PAGE_UP: [self seekFrom:self.position by:-0.05]; return YES;
+    case KEY_PAGE_DOWN: [self seekFrom:self.position by:0.05]; return YES;
     case KEY_ESC: /* in a viewer window it closes the window */
         if (self.standalone)
             return NO;
@@ -294,7 +304,10 @@ static NSString *clock_text(double seconds)
         return YES;
     }
     NSString *c = event.charactersIgnoringModifiers.lowercaseString;
-    if ([c isEqualToString:@"m"]) {
+    unichar digit = c.length == 1 ? [c characterAtIndex:0] : 0;
+    if (digit >= '0' && digit <= '9') {
+        [self seekFrom:0 by:(digit - '0') / 10.0];
+    } else if ([c isEqualToString:@"m"]) {
         if (!event.isARepeat) {
             _player.muted = !_player.muted;
             [self showVolume];
