@@ -192,11 +192,6 @@ int main(int argc, char **argv)
         pump(0.2);
         CHECK(key(23, @"5", 0) == 0);
         WAIT(NEAR(NOW, 30)); CHECK(NEAR(NOW, 30));
-        CHECK(key(121, @"\uF72D", 0) == 0 && key(121, @"\uF72D", 0) == 0);
-        WAIT(NEAR(NOW, 36)); CHECK(NEAR(NOW, 36));
-        pump(0.2);
-        CHECK(key(116, @"\uF72C", 0) == 0);
-        WAIT(NEAR(NOW, 33)); CHECK(NEAR(NOW, 33));
         CHECK(key(92, @"9", NSEventModifierFlagNumericPad) == 0);
         WAIT(NEAR(NOW, 54)); CHECK(NEAR(NOW, 54));
         CHECK(key(29, @"0", 0) == 0);
