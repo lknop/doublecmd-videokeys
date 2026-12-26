@@ -1,7 +1,7 @@
 CFLAGS ?= -O2
-# Both architectures: Double Commander may run natively or under Rosetta.
-ARCH ?= -arch arm64 -arch x86_64
-override CFLAGS += -fobjc-arc -Wall -Wextra -Wno-unused-parameter -fvisibility=hidden $(ARCH) -mmacosx-version-min=10.14
+# One architecture per file: Double Commander does not accept universal ones as plugins.
+ARCH ?= $(shell uname -m)
+override CFLAGS += -fobjc-arc -Wall -Wextra -Wno-unused-parameter -fvisibility=hidden -arch $(ARCH) -mmacosx-version-min=10.14
 FRAMEWORKS := -framework Cocoa -framework AVKit -framework AVFoundation -framework CoreMedia -framework QuartzCore
 B := build
 
