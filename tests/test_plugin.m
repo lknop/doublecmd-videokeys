@@ -187,6 +187,20 @@ int main(int argc, char **argv)
         pump(0.2);
         key(49, @" ", 0);
         WAIT(NOW < 5); CHECK(NOW < 5 && p.rate == 1);
+        /* parts of the whole length */
+        key(49, @" ", 0);
+        pump(0.2);
+        CHECK(key(23, @"5", 0) == 0);
+        WAIT(NEAR(NOW, 30)); CHECK(NEAR(NOW, 30));
+        CHECK(key(121, @"\uF72D", 0) == 0 && key(121, @"\uF72D", 0) == 0);
+        WAIT(NEAR(NOW, 36)); CHECK(NEAR(NOW, 36));
+        pump(0.2);
+        CHECK(key(116, @"\uF72C", 0) == 0);
+        WAIT(NEAR(NOW, 33)); CHECK(NEAR(NOW, 33));
+        CHECK(key(92, @"9", NSEventModifierFlagNumericPad) == 0);
+        WAIT(NEAR(NOW, 54)); CHECK(NEAR(NOW, 54));
+        CHECK(key(29, @"0", 0) == 0);
+        WAIT(NEAR(NOW, 0)); CHECK(NEAR(NOW, 0) && p.rate == 0);
         /* the rest belongs to Double Commander */
         CHECK(key(53, @"\e", 0) == 2);
         CHECK(key(45, @"n", 0) == 2);
@@ -230,7 +244,7 @@ int main(int argc, char **argv)
         p = player_in(v);
         CHECK(NEAR(p.volume, 0.95)); /* remembered */
         WAIT(NOW > 0.2);
-        CHECK(key(125, @"", 0) == 2 && key(49, @" ", 0) == 2 && p.rate == 1);
+        CHECK(key(125, @"", 0) == 2 && key(49, @" ", 0) == 2 && key(23, @"5", 0) == 2 && p.rate == 1);
         NSEventModifierFlags act = NSEventModifierFlagControl | SHIFT;
         CHECK(key(12, @"Q", act) == 0);
         CHECK(key(49, @" ", 0) == 0 && p.rate == 0);

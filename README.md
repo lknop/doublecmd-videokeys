@@ -10,14 +10,19 @@ Plays what macOS itself can play in `.mp4`, `.m4v` and `.mov` files.
 | `Space` | Play or pause |
 | `←` `→` | Skip 5 seconds |
 | `Shift+←` `Shift+→` | Skip 30 seconds |
+| `Page Up` `Page Down` | Skip 5% of the video back or forward |
+| `0` ... `9` | Go to 0%, 10%, ... 90% |
 | `Home` | Back to the start |
 | `↑` `↓` | Volume |
 | `M` | Mute |
 | `,` `.` | One frame back or forward |
 | `[` `]` | Slower or faster |
 
+On keyboards without them, `Page Up`, `Page Down` and `Home` are `Fn+↑`, `Fn+↓` and `Fn+←`.
+
 In the viewer (`F3`) the keys work at once. Double Commander's own shortcuts still work, for
-example `N` and `P` for the next and previous file, and `Esc` to close.
+example `N` and `P` for the next and previous file, and `Esc` to close. The exception is
+`1` ... `9`, which otherwise switch between text, hex and so on: use its menu for that.
 
 In the quick view panel (`Ctrl+Q`) the keys belong to the file list, until you press
 **`Ctrl+Shift+Q`** or click the video. A colored frame shows that the video has them.
