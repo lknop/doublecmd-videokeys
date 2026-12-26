@@ -24,7 +24,8 @@ jobs:
           for arch in arm64 x86_64; do
             make B=build/$arch ARCH=$arch build/$arch/videokeys.wlx
             cp build/$arch/videokeys.wlx dist/videokeys-$arch.wlx
-            codesign -dv dist/videokeys-$arch.wlx
+            codesign -f -s - dist/videokeys-$arch.wlx # the linker signs only arm64
+            codesign -v dist/videokeys-$arch.wlx
             # What Double Commander checks before it adds a plugin
             test "$(xxd -p -l 4 dist/videokeys-$arch.wlx)" = cffaedfe
           done
