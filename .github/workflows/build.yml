@@ -18,22 +18,14 @@ jobs:
       - uses: actions/checkout@v7
       - run: make
       - run: make test
-      - name: One file per architecture
+      - name: Check what Double Commander checks before it adds a plugin
         run: |
-          mkdir dist
-          for arch in arm64 x86_64; do
-            make B=build/$arch ARCH=$arch build/$arch/videokeys.wlx
-            cp build/$arch/videokeys.wlx dist/videokeys-$arch.wlx
-            codesign -f -s - dist/videokeys-$arch.wlx # the linker signs only arm64
-            codesign -v dist/videokeys-$arch.wlx
-            # What Double Commander checks before it adds a plugin
-            test "$(xxd -p -l 4 dist/videokeys-$arch.wlx)" = cffaedfe
-          done
-          lipo -info dist/*
+          test "$(xxd -p -l 4 build/videokeys.wlx)" = cffaedfe
+          codesign -v build/videokeys.wlx
       - uses: actions/upload-artifact@v7
         with:
           name: videokeys-macos
-          path: dist
+          path: build/videokeys.wlx
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: macos
@@ -44,7 +36,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: videokeys-macos
-      - run: gh release create "$GITHUB_REF_NAME" videokeys-*.wlx --verify-tag --generate-notes
+      - run: gh release create "$GITHUB_REF_NAME" videokeys.wlx --verify-tag --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

@@ -25,22 +25,19 @@ In the quick view panel (`Ctrl+Q`) the keys belong to the file list, until you p
 
 ## Install
 
-In Terminal:
+For Apple silicon, in Terminal:
 
     mkdir -p ~/Library/Application\ Support/doublecmd-plugins
     curl -fL -o ~/Library/Application\ Support/doublecmd-plugins/videokeys.wlx \
-      https://github.com/lknop/doublecmd-videokeys/releases/latest/download/videokeys-$(uname -m).wlx
-
-This gets the file for your Mac: `arm64` for Apple silicon, `x86_64` for Intel. If you run the
-Intel version of Double Commander on Apple silicon, use `x86_64` there too, instead of `$(uname -m)`.
+      https://github.com/lknop/doublecmd-videokeys/releases/latest/download/videokeys.wlx
 
 If you download it with a browser from the
 [latest release](https://github.com/lknop/doublecmd-videokeys/releases/latest) instead, macOS has to be told
 to trust it, because it is not notarized:
 
-    xattr -d com.apple.quarantine videokeys-*.wlx
+    xattr -d com.apple.quarantine videokeys.wlx
 
-Or build it, with the Xcode command line tools (`xcode-select --install`):
+On an Intel Mac, or if you prefer, build it with the Xcode command line tools (`xcode-select --install`):
 
     make
     mkdir -p ~/Library/Application\ Support/doublecmd-plugins
