@@ -1,10 +1,16 @@
-/* Loads the plugin the way Double Commander does, into a viewer window and into a panel
- * of a larger window, and presses keys. The application class stands in for the LCL one:
- * it sees keys in sendEvent:, where Double Commander runs its shortcuts. */
+/* Loads a plugin the way Double Commander does, into a viewer window and into a panel of a
+ * larger window, and presses keys. The application class stands in for the LCL one: it sees
+ * keys in sendEvent:, where Double Commander runs its shortcuts.
+ *
+ *     test_plugin PLUGIN [OTHER]
+ *
+ * With OTHER, that plugin shows a video first and keeps its event hook in front, as when
+ * both plugins are loaded in Double Commander. The plugin which takes AVI files also plays
+ * one, if ffmpeg is there to make it. */
 #import <AVFoundation/AVFoundation.h>
-#import <AVKit/AVKit.h>
 #import <Cocoa/Cocoa.h>
 #include <dlfcn.h>
+#include "../src/vkstate.h"
 
 static int checks, failures;
 #define CHECK(x) \
@@ -104,13 +110,20 @@ static void make_movie(NSString *path) /* 60 s, 10 frames per second */
     }
 }
 
-static AVPlayer *player_in(NSView *v)
+/* An MPEG-4 Part 2 AVI, as from DivX or Xvid, which macOS cannot play. NO without ffmpeg. */
+static BOOL make_avi(NSString *path)
 {
-    for (NSView *s in v.subviews)
-        if ([s isKindOfClass:AVPlayerView.class])
-            return ((AVPlayerView *)s).player;
-    return nil;
+    NSTask *t = [NSTask new];
+    t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/env"];
+    t.arguments = @[ @"ffmpeg", @"-loglevel", @"error", @"-f", @"lavfi", @"-i", @"testsrc=duration=20:size=320x240:rate=25",
+                     @"-c:v", @"mpeg4", @"-vtag", @"XVID", @"-y", path ];
+    t.standardError = NSFileHandle.fileHandleWithNullDevice;
+    if (![t launchAndReturnError:nil])
+        return NO;
+    [t waitUntilExit];
+    return t.terminationStatus == 0;
 }
+
 static NSWindow *window(void)
 {
     NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(100, 100, 800, 500)
@@ -119,7 +132,44 @@ static NSWindow *window(void)
     [w makeKeyAndOrderFront:nil];
     return w;
 }
-#define NOW CMTimeGetSeconds(p.currentTime)
+
+typedef struct {
+    void *(*load)(void *, const char *, int);
+    int (*loadNext)(void *, void *, const char *, int);
+    void (*close)(void *);
+    void (*detect)(char *, int);
+    void (*state)(void *, VKState *);
+} Plugin;
+
+static int open_plugin(const char *file, Plugin *p)
+{
+    char lib[PATH_MAX];
+    if (!realpath(file, lib))
+        return 0;
+    void *so = dlopen(lib, RTLD_NOW);
+    if (!so) {
+        puts(dlerror());
+        return 0;
+    }
+    p->load = dlsym(so, "ListLoad");
+    p->loadNext = dlsym(so, "ListLoadNext");
+    p->close = dlsym(so, "ListCloseWindow");
+    p->detect = dlsym(so, "ListGetDetectString");
+    p->state = dlsym(so, "VKGetState");
+    dlclose(so); /* as Double Commander does; the plugin has to survive it */
+    return p->load && p->loadNext && p->close && p->detect && p->state;
+}
+
+static Plugin P;
+static void *h;
+static VKState state(void)
+{
+    VKState s;
+    P.state(h, &s);
+    return s;
+}
+#define NOW state().position
+#define RATE state().rate
 #define NEAR(a, b) (fabs((a) - (b)) < 0.03)
 #define SHIFT NSEventModifierFlagShift
 
@@ -137,56 +187,61 @@ int main(int argc, char **argv)
         make_movie(one);
         [@"not a video" writeToFile:bad atomically:YES encoding:NSUTF8StringEncoding error:nil];
 
-        char lib[PATH_MAX];
-        if (argc < 2 || !realpath(argv[1], lib))
+        if (argc < 2 || !open_plugin(argv[1], &P))
             return 2;
-        void *so = dlopen(lib, RTLD_NOW);
-        if (!so) { puts(dlerror()); return 1; }
-        void *(*ListLoad)(void *, const char *, int) = dlsym(so, "ListLoad");
-        int (*ListLoadNext)(void *, void *, const char *, int) = dlsym(so, "ListLoadNext");
-        void (*ListCloseWindow)(void *) = dlsym(so, "ListCloseWindow");
-        void (*ListGetDetectString)(char *, int) = dlsym(so, "ListGetDetectString");
-        char detect[256];
-        ListGetDetectString(detect, sizeof detect);
-        CHECK(strstr(detect, "EXT=\"MP4\""));
+        printf("%s\n", argv[1]);
+        char detect[512];
+        P.detect(detect, sizeof detect);
+        BOOL takesAvi = strstr(detect, "EXT=\"AVI\"") != NULL;
+        CHECK(takesAvi || strstr(detect, "EXT=\"MP4\""));
+
+        if (argc > 2) { /* the other plugin hooks the events first */
+            Plugin other;
+            if (!open_plugin(argv[2], &other))
+                return 2;
+            target = window();
+            void *o = other.load((__bridge void *)target.contentView, one.fileSystemRepresentation, 0);
+            CHECK(o != NULL);
+            pump(0.5);
+            other.close(o);
+            [target close];
+        }
 
         /* viewer window: all keys work at once */
         target = window();
-        void *h = ListLoad((__bridge void *)target.contentView, one.fileSystemRepresentation, 0);
+        h = P.load((__bridge void *)target.contentView, one.fileSystemRepresentation, 0);
         CHECK(h != NULL);
-        dlclose(so); /* as Double Commander does; the plugin has to survive it */
-        NSView *v = (__bridge NSView *)h;
-        AVPlayer *p = player_in(v);
         WAIT(NOW > 0.2);
-        CHECK(p.rate == 1 && NOW > 0.2); /* plays by itself */
-        CHECK(key(49, @" ", 0) == 0 && p.rate == 0);
-        CHECK(key(115, @"", 0) == 0);
+        CHECK(RATE == 1 && NOW > 0.2); /* plays by itself */
+        CHECK(!state().failed && NEAR(state().duration, 60));
+        CHECK(key(49, @" ", 0) == 0 && RATE == 0);
+        CHECK(key(115, @"", 0) == 0);
         WAIT(NEAR(NOW, 0)); CHECK(NEAR(NOW, 0));
-        key(124, @"", 0); key(124, @"", 0); key(124, @"", 0); /* fast presses add up */
+        key(124, @"", 0); key(124, @"", 0); key(124, @"", 0); /* fast presses add up */
         WAIT(NEAR(NOW, 15)); CHECK(NEAR(NOW, 15));
-        CHECK(key(124, @"", SHIFT) == 0);
+        CHECK(key(124, @"", SHIFT) == 0);
         WAIT(NEAR(NOW, 45)); CHECK(NEAR(NOW, 45));
         pump(0.2);
-        CHECK(key(123, @"", 0) == 0);
+        CHECK(key(123, @"", 0) == 0);
         WAIT(NEAR(NOW, 40)); CHECK(NEAR(NOW, 40));
         pump(0.2);
         CHECK(key(47, @".", 0) == 0);
         WAIT(NEAR(NOW, 40.1)); CHECK(NEAR(NOW, 40.1));
         CHECK(key(43, @",", 0) == 0);
         WAIT(NEAR(NOW, 40)); CHECK(NEAR(NOW, 40));
-        CHECK(key(125, @"", 0) == 0 && key(125, @"", 0) == 0 && NEAR(p.volume, 0.9));
-        CHECK(key(46, @"m", 0) == 0 && p.muted);
-        CHECK(key(126, @"", 0) == 0 && !p.muted && NEAR(p.volume, 0.95));
-        CHECK(key(30, @"]", 0) == 0 && p.rate == 0); /* does not start it */
-        CHECK(key(49, @" ", 0) == 0 && p.rate == 1.25f);
-        CHECK(key(33, @"[", 0) == 0 && p.rate == 1);
+        CHECK(key(125, @"", 0) == 0 && key(125, @"", 0) == 0 && NEAR(state().volume, 0.9));
+        CHECK(key(46, @"m", 0) == 0 && state().muted);
+        CHECK(key(126, @"", 0) == 0 && !state().muted && NEAR(state().volume, 0.95));
+        CHECK(key(30, @"]", 0) == 0 && RATE == 0); /* does not start it */
+        CHECK(key(49, @" ", 0) == 0 && RATE == 1.25);
+        CHECK(key(33, @"[", 0) == 0 && RATE == 1);
         key(49, @" ", 0);
         pump(0.2);
-        key(124, @"", SHIFT); /* not beyond the end, and Space starts again */
-        WAIT(NEAR(NOW, 60)); CHECK(NEAR(NOW, 60));
+        key(124, @"", SHIFT); /* not beyond the end (the last frame), and Space starts again */
+        WAIT(NOW > 59.85); CHECK(NOW > 59.85);
         pump(0.2);
         key(49, @" ", 0);
-        WAIT(NOW < 5); CHECK(NOW < 5 && p.rate == 1);
+        WAIT(NOW < 5); CHECK(NOW < 5 && RATE == 1);
         /* parts of the whole length */
         key(49, @" ", 0);
         pump(0.2);
@@ -195,11 +250,11 @@ int main(int argc, char **argv)
         CHECK(key(92, @"9", NSEventModifierFlagNumericPad) == 0);
         WAIT(NEAR(NOW, 54)); CHECK(NEAR(NOW, 54));
         CHECK(key(29, @"0", 0) == 0);
-        WAIT(NEAR(NOW, 0)); CHECK(NEAR(NOW, 0) && p.rate == 0);
+        WAIT(NEAR(NOW, 0)); CHECK(NEAR(NOW, 0) && RATE == 0);
         /* the rest belongs to Double Commander */
         CHECK(key(53, @"\e", 0) == 2);
         CHECK(key(45, @"n", 0) == 2);
-        CHECK(key(124, @"", NSEventModifierFlagOption) == 2);
+        CHECK(key(124, @"", NSEventModifierFlagOption) == 2);
         CHECK(key(12, @"q", NSEventModifierFlagControl | SHIFT) == 2);
         /* clicking leaves the focus where it was */
         NSResponder *focus = target.firstResponder;
@@ -215,15 +270,26 @@ int main(int argc, char **argv)
         [field removeFromSuperview];
         [target makeFirstResponder:nil];
         /* other files */
-        CHECK(ListLoadNext((__bridge void *)target.contentView, h, bad.fileSystemRepresentation, 0) == 0);
-        WAIT(p.currentItem.status == AVPlayerItemStatusFailed);
-        CHECK(p.currentItem.status == AVPlayerItemStatusFailed);
-        CHECK(key(124, @"", 0) == 0 && key(47, @".", 0) == 0);
+        CHECK(P.loadNext((__bridge void *)target.contentView, h, bad.fileSystemRepresentation, 0) == 0);
+        WAIT(state().failed);
+        CHECK(state().failed);
+        CHECK(key(124, @"", 0) == 0 && key(47, @".", 0) == 0);
         pump(0.1);
-        CHECK(ListLoadNext((__bridge void *)target.contentView, h, one.fileSystemRepresentation, 0) == 0);
-        WAIT(NOW > 0.2); CHECK(NOW > 0.2);
-        ListCloseWindow(h);
-        CHECK(target.contentView.subviews.count == 0 && p.currentItem == nil);
+        CHECK(P.loadNext((__bridge void *)target.contentView, h, one.fileSystemRepresentation, 0) == 0);
+        WAIT(NOW > 0.2); CHECK(NOW > 0.2 && !state().failed);
+        if (takesAvi) {
+            NSString *avi = [dir stringByAppendingPathComponent:@"xvid.avi"];
+            if (make_avi(avi)) {
+                CHECK(P.loadNext((__bridge void *)target.contentView, h, avi.fileSystemRepresentation, 0) == 0);
+                WAIT(NOW > 0.5); CHECK(NOW > 0.5 && RATE == 1 && NEAR(state().duration, 20));
+                key(23, @"5", 0); /* seeking in an AVI */
+                WAIT(NOW >= 10); CHECK(NOW >= 10 && NOW < 11);
+            } else {
+                puts("no ffmpeg: AVI not tested");
+            }
+        }
+        P.close(h);
+        CHECK(target.contentView.subviews.count == 0);
         CHECK(key(49, @" ", 0) == 2);
         [target close];
 
@@ -234,23 +300,21 @@ int main(int argc, char **argv)
         [target.contentView addSubview:list];
         [target.contentView addSubview:panel];
         [target makeFirstResponder:list];
-        h = ListLoad((__bridge void *)panel, one.fileSystemRepresentation, 0);
-        v = (__bridge NSView *)h;
-        p = player_in(v);
-        CHECK(NEAR(p.volume, 0.95)); /* remembered */
+        h = P.load((__bridge void *)panel, one.fileSystemRepresentation, 0);
+        CHECK(NEAR(state().volume, 0.95)); /* remembered */
         WAIT(NOW > 0.2);
-        CHECK(key(125, @"", 0) == 2 && key(49, @" ", 0) == 2 && key(23, @"5", 0) == 2 && p.rate == 1);
+        CHECK(key(125, @"", 0) == 2 && key(49, @" ", 0) == 2 && key(23, @"5", 0) == 2 && RATE == 1);
         NSEventModifierFlags act = NSEventModifierFlagControl | SHIFT;
         CHECK(key(12, @"Q", act) == 0);
-        CHECK(key(49, @" ", 0) == 0 && p.rate == 0);
+        CHECK(key(49, @" ", 0) == 0 && RATE == 0);
         CHECK(target.firstResponder == list);
         CHECK(key(53, @"\e", 0) == 0); /* back to the list */
         CHECK(key(53, @"\e", 0) == 2 && key(49, @" ", 0) == 2);
         click(NSMakePoint(600, 300));
-        CHECK(key(125, @"", 0) == 0 && target.firstResponder == list);
+        CHECK(key(125, @"", 0) == 0 && target.firstResponder == list);
         click(NSMakePoint(200, 300));
-        CHECK(key(125, @"", 0) == 2);
-        ListCloseWindow(h);
+        CHECK(key(125, @"", 0) == 2);
+        P.close(h);
         CHECK(panel.subviews.count == 0 && key(12, @"Q", act) == 2);
 
         [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
