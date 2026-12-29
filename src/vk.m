@@ -1,13 +1,13 @@
-/* Video Keys: a Double Commander viewer plugin (WLX) for macOS which plays videos
- * and can be controlled with the keyboard.
+/* Video Keys: Double Commander viewer plugins (WLX) for macOS which play videos and can be
+ * controlled with the keyboard. This part is the same in both; the player is in
+ * engine_av.m or engine_mpv.m.
  *
  * Double Commander (LCL) runs its shortcuts in its own -[NSApplication sendEvent:],
  * before Cocoa delivers a key to a view, and stops looking at them when the focus is
  * in a view it did not create. So the plugin never takes the focus. It looks at the
  * events before Double Commander does, takes its own keys and leaves the rest. */
-#import <AVKit/AVKit.h>
-#import <AVFoundation/AVFoundation.h>
-#import <Cocoa/Cocoa.h>
+#import "vk.h"
+#include "vkstate.h"
 #include <dlfcn.h>
 #import <objc/runtime.h>
 
@@ -19,14 +19,7 @@ enum { KEY_SPACE = 49, KEY_ESC = 53, KEY_HOME = 115, KEY_LEFT = 123, KEY_RIGHT, 
 static float volume = 1;
 static BOOL muted;
 
-/* ---------- views ---------- */
-
-@interface VKPlayerView : AVPlayerView
-@end
-
-@implementation VKPlayerView
-- (BOOL)acceptsFirstResponder { return NO; }
-@end
+/* ---------- view ---------- */
 
 @interface VKView : NSView
 @property(nonatomic) BOOL active; /* in the quick view panel: the keys control the video */
@@ -34,8 +27,9 @@ static BOOL muted;
 
 @implementation VKView {
     __weak NSView *_parent;
-    VKPlayerView *_playerView;
-    AVPlayer *_player;
+    id<VKEngine> _engine; /* nil if it cannot run, see _missing */
+    NSString *_missing;
+    NSView *_video;
     NSTextField *_label;
     NSView *_frame;
     float _speed;
@@ -49,16 +43,25 @@ static BOOL muted;
         return nil;
     _parent = parent;
     _speed = 1;
-    _player = [AVPlayer new];
-    _player.volume = volume;
-    _player.muted = muted;
-    [_player addObserver:self forKeyPath:@"currentItem.status" options:0 context:NULL];
-
-    _playerView = [[VKPlayerView alloc] initWithFrame:self.bounds];
-    _playerView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    _playerView.controlsStyle = AVPlayerViewControlsStyleInline;
-    _playerView.player = _player;
-    [self addSubview:_playerView];
+    NSString *why = nil;
+    _engine = vk_engine_new(self.bounds, &why);
+    if (_engine) {
+        _engine.volume = volume;
+        _engine.muted = muted;
+        __weak VKView *weakSelf = self;
+        _engine.onError = ^(NSString *message) {
+          [weakSelf show:[@"Cannot play: " stringByAppendingString:message]];
+        };
+        _video = _engine.view;
+    } else {
+        _missing = why ?: @"Cannot play";
+        _video = [[NSView alloc] initWithFrame:self.bounds];
+        _video.wantsLayer = YES;
+        _video.layer.backgroundColor = NSColor.blackColor.CGColor;
+    }
+    _video.frame = self.bounds;
+    _video.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [self addSubview:_video];
 
     _frame = [[NSView alloc] initWithFrame:self.bounds];
     _frame.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -82,7 +85,7 @@ static BOOL muted;
 {
     if (self.hidden || !NSPointInRect(point, self.frame))
         return nil;
-    return [_playerView hitTest:[self convertPoint:point fromView:self.superview]];
+    return [_video hitTest:[self convertPoint:point fromView:self.superview]];
 }
 
 - (void)layout
@@ -142,63 +145,40 @@ static BOOL muted;
 - (void)load:(NSString *)path
 {
     [self hideLabel];
-    AVPlayerItem *item = [AVPlayerItem playerItemWithURL:[NSURL fileURLWithPath:path]];
-    item.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmTimeDomain; /* same pitch at any speed */
+    if (!_engine) {
+        [self show:_missing];
+        return;
+    }
     _seeking = 0;
-    [_player replaceCurrentItemWithPlayerItem:item];
+    [_engine load:path];
     [self play];
 }
 
 - (void)close
 {
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
-    volume = _player.volume; /* may have been changed with the mouse */
-    muted = _player.muted;
-    [_player removeObserver:self forKeyPath:@"currentItem.status"];
-    [_player pause];
-    [_player replaceCurrentItemWithPlayerItem:nil];
-    _playerView.player = nil;
+    if (_engine) {
+        volume = _engine.volume; /* may have been changed with the mouse */
+        muted = _engine.muted;
+        [_engine close];
+    }
     [self removeFromSuperview];
 }
 
-- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object
-                        change:(NSDictionary *)change context:(void *)context
-{
-    dispatch_async(dispatch_get_main_queue(), ^{
-        AVPlayerItem *item = self->_player.currentItem;
-        if (item.status == AVPlayerItemStatusFailed)
-            [self show:[@"Cannot play: " stringByAppendingString:
-                                             item.error.localizedDescription ?: @"unknown error"]];
-    });
-}
+- (double)duration { return _engine.duration; }
 
-/* Seconds; 0 while it is not known. */
-- (double)duration
-{
-    CMTime d = _player.currentItem.duration;
-    return CMTIME_IS_NUMERIC(d) ? CMTimeGetSeconds(d) : 0;
-}
+- (double)position { return _seeking ? _target : _engine.position; }
 
-- (double)position
-{
-    CMTime t = _player.currentTime;
-    return _seeking ? _target : CMTIME_IS_NUMERIC(t) ? CMTimeGetSeconds(t) : 0;
-}
-
-- (void)play
-{
-    if (@available(macOS 13.0, *))
-        _player.defaultRate = _speed; /* for the button */
-    _player.rate = _speed;
-}
+- (void)play { [_engine playAtSpeed:_speed]; }
 
 - (void)togglePlay
 {
-    if (_player.rate != 0) {
-        [_player pause];
+    if (_engine.playing) {
+        [_engine pause];
         return;
     }
-    if (self.duration > 0 && self.position >= self.duration - 0.05)
+    double end = self.duration;
+    if (_seeking ? end > 0 && _target >= end - 0.05 : _engine.atEnd)
         [self seekTo:0];
     [self play];
 }
@@ -212,8 +192,7 @@ static NSString *clock_text(double seconds)
 
 - (void)seekTo:(double)seconds
 {
-    AVPlayerItem *item = _player.currentItem;
-    if (item.status != AVPlayerItemStatusReadyToPlay)
+    if (!_engine.ready)
         return;
     double end = self.duration;
     if (end > 0)
@@ -221,47 +200,44 @@ static NSString *clock_text(double seconds)
     /* Presses during a seek add up, instead of starting from the old position */
     _target = MAX(0, seconds);
     _seeking++;
-    [_player seekToTime:CMTimeMakeWithSeconds(_target, 60000)
-          toleranceBefore:kCMTimeZero
-           toleranceAfter:kCMTimeZero
-        completionHandler:^(BOOL finished) {
-          dispatch_async(dispatch_get_main_queue(), ^{
-              if (self->_player.currentItem == item && self->_seeking > 0)
-                  self->_seeking--;
-          });
-        }];
+    [_engine seekTo:_target
+               done:^{
+                 if (self->_seeking > 0)
+                     self->_seeking--;
+               }];
     [self flash:end > 0 ? [NSString stringWithFormat:@"%@ / %@", clock_text(_target), clock_text(end)]
                         : clock_text(_target)];
 }
 
-- (void)step:(NSInteger)frames
-{
-    [_player pause];
-    [_player.currentItem stepByCount:frames];
-}
-
 - (void)changeVolume:(float)delta
 {
-    _player.volume = MAX(0, MIN(1, roundf((_player.volume + delta) * 20) / 20));
+    _engine.volume = MAX(0, MIN(1, roundf((_engine.volume + delta) * 20) / 20));
     if (delta > 0)
-        _player.muted = NO;
+        _engine.muted = NO;
     [self showVolume];
 }
 
 - (void)showVolume
 {
-    [self flash:_player.muted ? @"Muted"
-                              : [NSString stringWithFormat:@"Volume %.0f%%", _player.volume * 100]];
+    [self flash:_engine.muted ? @"Muted"
+                              : [NSString stringWithFormat:@"Volume %.0f%%", _engine.volume * 100]];
 }
 
 - (void)changeSpeed:(float)delta
 {
     _speed = MAX(0.25f, MIN(3, _speed + delta));
-    if (@available(macOS 13.0, *))
-        _player.defaultRate = _speed;
-    if (_player.rate != 0)
-        _player.rate = _speed;
+    [_engine setSpeed:_speed];
     [self flash:[NSString stringWithFormat:@"Speed %g×", _speed]];
+}
+
+- (void)fillState:(VKState *)s
+{
+    s->position = _engine.position;
+    s->duration = _engine.duration;
+    s->rate = _engine.playing ? _speed : 0;
+    s->volume = _engine.volume;
+    s->muted = _engine.muted;
+    s->failed = !_engine || _engine.failed;
 }
 
 /* Returns whether it was one of our keys. */
@@ -300,13 +276,13 @@ static NSString *clock_text(double seconds)
             [self seekTo:self.duration * (digit - '0') / 10];
     } else if ([c isEqualToString:@"m"]) {
         if (!event.isARepeat) {
-            _player.muted = !_player.muted;
+            _engine.muted = !_engine.muted;
             [self showVolume];
         }
     } else if ([c isEqualToString:@","]) {
-        [self step:-1];
+        [_engine step:-1];
     } else if ([c isEqualToString:@"."]) {
-        [self step:1];
+        [_engine step:1];
     } else if ([c isEqualToString:@"["]) {
         [self changeSpeed:-0.25f];
     } else if ([c isEqualToString:@"]"]) {
@@ -383,6 +359,8 @@ static void send_event(id self, SEL cmd, NSEvent *event)
         [window makeFirstResponder:before];
 }
 
+/* With both plugins loaded, the second one wraps the first one's sendEvent:. Each takes
+ * only the keys for its own views. */
 static void install(void)
 {
     if (views)
@@ -442,5 +420,12 @@ EXPORT void ListCloseWindow(void *plugin)
 
 EXPORT void ListGetDetectString(char *out, int maxlen)
 {
-    strlcpy(out, "EXT=\"MP4\" | EXT=\"M4V\" | EXT=\"MOV\"", (size_t)maxlen);
+    strlcpy(out, vk_detect_string, (size_t)maxlen);
+}
+
+/* For the tests. */
+EXPORT void VKGetState(void *plugin, VKState *state)
+{
+    memset(state, 0, sizeof *state);
+    [(__bridge VKView *)plugin fillState:state];
 }
